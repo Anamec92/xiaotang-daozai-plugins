@@ -1,0 +1,18 @@
+{
+  "settings": {
+    "drink": "龙井",
+    "use_today": "false",
+    "date": "2026-11-30"
+  },
+  "storage": {
+    "v": 1,
+    "date": "2026-11-30",
+    "start": null,
+    "count": 2,
+    "steeps": [
+      40,
+      45
+    ]
+  },
+  "now": 1796281200000
+}
