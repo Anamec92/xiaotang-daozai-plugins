@@ -182,7 +182,7 @@ function render(input, config, state, now, alert) {
     });
     nodes.push({
         id: "sec",
-        text: running ? "{sec}" : (hasLast ? "第" + state.count + "泡 " + mmss(last) : "0"),
+        text: running ? "{sec}" : (hasLast ? "第" + state.count + "泡  " + mmss(last) : "0"),
         at: [34, 150],
         size: running || !hasLast ? 52 : 26,
         weight: 800,
@@ -243,7 +243,7 @@ function render(input, config, state, now, alert) {
                 },
                 nodes: [
                     { icon: "coffee", rect: [3, 4, 14, 14], stroke: accent },
-                    { text: "第" + nth + "泡 {sec}秒", at: [22, 15], size: 11, weight: 650, fill: accent, max_width: 92 }
+                    { text: "第" + nth + "泡   {sec}秒", at: [22, 15], size: 11, weight: 650, fill: accent, max_width: 92 }
                 ]
             }
         };
@@ -253,7 +253,7 @@ function render(input, config, state, now, alert) {
                 width: 118,
                 nodes: [
                     { icon: "coffee", rect: [3, 4, 14, 14], stroke: accent },
-                    { text: "第" + state.count + "泡 " + mmss(last), at: [22, 15], size: 11, weight: 650, fill: accent, max_width: 92 }
+                    { text: "第" + state.count + "泡   " + mmss(last), at: [22, 15], size: 11, weight: 650, fill: accent, max_width: 92 }
                 ]
             }
         };
