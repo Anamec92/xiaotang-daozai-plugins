@@ -1,0 +1,73 @@
+{
+  "id": "anamec92.sms-code",
+  "name": "短信验证码",
+  "titleAccent": "验证码",
+  "author": "Anamec92",
+  "version": "1.0.3",
+  "api": 1,
+  "runtime": "js",
+  "refreshSeconds": 5,
+  "entry": "main.js",
+  "cover": "cover.png",
+  "owner": "status",
+  "capabilities": [
+    "status.page",
+    "status.canvas",
+    "action",
+    "island.pinned",
+    "settings",
+    "storage",
+    "timer",
+    "notice"
+  ],
+  "dataVersion": 1,
+  "loopbackDefaultUrl": "http://127.0.0.1:17863/code",
+  "permissions": {
+    "source.read": "loopback"
+  },
+  "settings": [
+    {
+      "key": "title",
+      "label": "常驻位名称",
+      "type": "text",
+      "default": "验证码"
+    },
+    {
+      "key": "source_name",
+      "label": "来源名称",
+      "type": "text",
+      "default": "手机连接"
+    },
+    {
+      "key": "ttl",
+      "label": "有效时长（分钟）",
+      "type": "number",
+      "min": 1,
+      "max": 30,
+      "step": 1,
+      "default": "5"
+    }
+  ],
+  "statusLayout": {
+    "components": [
+      {
+        "type": "canvas"
+      },
+      {
+        "type": "actions"
+      },
+      {
+        "type": "fields"
+      }
+    ],
+    "style": {
+      "accent": "#4C8DFF",
+      "density": "comfortable",
+      "surface": "plain"
+    }
+  },
+  "navigationIcon": {
+    "path": "M4 5 H20 V16 H11 L7 20 V16 H4 Z M7 9 H17 M7 12 H13",
+    "background": "#4C8DFF"
+  }
+}
