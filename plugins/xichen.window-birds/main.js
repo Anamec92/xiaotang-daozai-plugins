@@ -2077,7 +2077,7 @@ function handleTap(actionId, st, cfg, now) {
         return "";
     }
     const sp = speciesById(target.sp);
-    const recent = st.taps.filter((q) => q.v === target.id && now - q.at <= 6);
+    const recent = st.taps.filter((q) => q.v === target.id && q.at <= now && now - q.at <= 6);
     st.taps.push({ v: target.id, at: now });
     st.taps = st.taps.filter((q) => q.at >= now - 1500).slice(-12);
     if (recent.length >= 2) {
@@ -2139,7 +2139,8 @@ function handleView(actionId, st, now) {
     }
     // snapclr：要连点两次（10 秒内）才真的清空，防止误触；图鉴和互动记录不受影响
     if (!st.snaps.length) return "相册本来就是空的";
-    if (st.clrAt > 0 && now - st.clrAt <= 10) {
+    // 时间回拨后 now < clrAt，旧确认不再算数，要重新点一次；正常 10 秒内连点仍然直接清空
+    if (st.clrAt > 0 && now >= st.clrAt && now - st.clrAt <= 10) {
         st.snaps = [];
         st.clrAt = 0;
         st.albSeen = now;
@@ -2250,7 +2251,8 @@ function build(input, actionId) {
     const newTre = addTreasure(st, fresh, cfg);
     addSnaps(st, fresh.filter((v) => !v.sh), cfg);
     if (st.view === "tre") st.treSeen = now;
-    st.counted = now;
+    // 记账水位只前进不后退：系统时间被回拨后，同一段日程不能被再记一次（否则重复计来访、重复进相册）
+    st.counted = Math.max(st.counted, now);
 
     // 当前画面里要出现的小鸟
     const visits = visitsBetween(cfg, now - 1, now + 150).filter((v) => v.tG >= now - 1).slice(0, 3);
@@ -2296,7 +2298,7 @@ function build(input, actionId) {
         name, phase, scenery: sceneryKey, showTag, visits, dex: st.dex, total: st.total, seen,
         dayLabel, caption: safeText(caption, 40, "窗台空着"), now, seed: st.seed, taps: st.taps,
         react: st.react, bond: st.bond, featherTotal,
-        selPhoto, snaps: st.snaps, treasure: st.treasure, tpg: st.tpg, treSeen: st.treSeen, dpg: st.dpg, month: localMonth(now, tzMin), view: effectiveView(st), albSeen: st.albSeen, clrPending: st.clrAt > 0 && now - st.clrAt <= 10, tzMin, recent,
+        selPhoto, snaps: st.snaps, treasure: st.treasure, tpg: st.tpg, treSeen: st.treSeen, dpg: st.dpg, month: localMonth(now, tzMin), view: effectiveView(st), albSeen: st.albSeen, clrPending: st.clrAt > 0 && now >= st.clrAt && now - st.clrAt <= 10, tzMin, recent,
         mini: { label: visits.length ? speciesById(visits[0].sp).short : "窗台空空" }
     };
     // 路径命令（整页 ≤4000）和输出体积（≤64 KiB）有限：放不下时依次减少停留动作的段数、再去掉动作
