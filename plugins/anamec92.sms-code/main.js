@@ -90,12 +90,11 @@ function readStorage(input) {
         if (currentId.indexOf("id:") === 0) currentId = currentId.slice(3);
         state.current = {
             code: normalizeCode(current.code),
-            from: clean(current.from, 24),
+            from: current.manual === true ? "手动输入" : "",
             at: Math.floor(numberOr(current.at, 0)),
             id: currentId,
             manual: current.manual === true
         };
-        if (!state.current.from) state.current.from = DEFAULT_SOURCE;
     }
     var handled = raw.handled;
     if (handled && typeof handled === "object") {
@@ -114,7 +113,7 @@ function readStorage(input) {
         if (lastId.indexOf("id:") === 0) lastId = lastId.slice(3);
         state.last = {
             id: lastId,
-            from: clean(last.from, 24),
+            from: clean(last.from, 24) === "手动输入" ? "手动输入" : "",
             at: Math.floor(numberOr(last.at, 0)),
             result: last.result,
             until: Math.floor(numberOr(last.until, 0))
@@ -226,7 +225,6 @@ function parsePayload(text) {
                     var used = value.used === true || numberOr(value.used_at, 0) > 0;
                     return {
                         code: code,
-                        from: clean(value.from || value.title || value.app, 24),
                         at: at,
                         id: clean(value.id || value.notification_id, 64),
                         used: used
@@ -239,7 +237,6 @@ function parsePayload(text) {
     }
     return {
         code: extractCode(raw),
-        from: "",
         at: 0,
         id: "",
         used: false
@@ -273,6 +270,9 @@ function isSamePayload(record, payload, at) {
 function resolveCurrent(config, state, source) {
     var payload = source.ready ? parsePayload(source.text) : null;
     var current = state.current;
+    // 来源名称只使用插件设置里的固定名称，不再使用通知标题/正文里的发送方。
+    if (current) current.from = current.manual ? "手动输入" : config.sourceName;
+    if (state.last) state.last.from = state.last.from === "手动输入" ? "手动输入" : config.sourceName;
     if (payload) {
         var at = payload.at > 0 ? payload.at : (current ? current.at : config.now);
         if (at > config.now + 300) at = config.now; // 时钟偏差保护
@@ -297,7 +297,7 @@ function resolveCurrent(config, state, source) {
                 if (!state.last || state.last.result !== "used") {
                     state.last = {
                         id: usedMeta.id,
-                        from: payload.from || "",
+                        from: config.sourceName,
                         at: at,
                         result: "used",
                         until: config.now + RESULT_LINGER
@@ -310,13 +310,13 @@ function resolveCurrent(config, state, source) {
                 : null;
             var sameAsCurrent = current && isSamePayload(sameMeta, payload, at);
             if (sameAsCurrent) {
-                if (payload.from) current.from = payload.from;
+                current.from = current.manual ? "手动输入" : config.sourceName;
             } else if (!isSamePayload(state.handled, payload, at)) {
                 var newer = !current || at >= (current.at || 0) - 90;
                 if (newer) {
                     current = {
                         code: payload.code,
-                        from: payload.from || config.sourceName,
+                        from: config.sourceName,
                         at: at,
                         id: recordId(payload, at),
                         manual: false

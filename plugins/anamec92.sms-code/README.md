@@ -5,6 +5,7 @@
 ## 功能
 
 - 从 Windows 通知中心读取「手机连接」短信，提取验证码。
+- 来源固定使用插件设置里的名称（默认「手机连接」），不从通知标题或正文提取发送方，避免单行通知把完整内容带出来。
 - 状态页大号显示验证码，可复制、手动输入、已使用。
 - 收起岛常驻位显示「验证码 123456」，点胶囊复制。
 - 空闲时保留不可见占位，新验证码约 5 秒出现；不会显示假码或占位文字。
@@ -67,11 +68,12 @@ Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
 
 - 每 2 秒读取 Windows 通知中心，只处理 AUMID 为 `Microsoft.YourPhone_8wekyb3d8bbwe!App` 的「手机连接」通知。
 - 从标题和正文里提取 4～8 位数字或字母数字验证码；用关键词打分，排除订单号、金额、电话、尾号等。
-- 写入 `%LOCALAPPDATA%\DaozaiSmsCode\code.json`，只保留 `version`、`updated_at`、`code`、`from`、`at`、`id`、`app`、`used`、`used_at`；不保存短信正文。
+- 写入 `%LOCALAPPDATA%\DaozaiSmsCode\code.json`，只保留 `version`、`updated_at`、`code`、`at`、`id`、`app`、`used`、`used_at`；不保存发送方和短信正文。
 - 在 `127.0.0.1:17863` 提供 `GET /code`，只接受 `endpoint.txt` 里带随机 token 的请求；缺少或错误 token 一律 404。
 - 默认**不读取剪贴板**。只有用户在插件设置里打开「复制后自动撤下」后才读取，发现当前验证码被复制时写入 `used: true`；因为岛仔的复制动作由宿主处理、不会回调插件，自动撤下只能靠这个可选开关。
-- 用户点「已使用」或验证码过期后，采集器读取插件本机记录里的 `storage.last` 结果，把来源里的 `code` 和 `from` 清掉；插件自己的 `storage` 也不再保留验证码，只留时间和结果。
-- 日志在 `%LOCALAPPDATA%\DaozaiSmsCode\collector.log`，只记录启动、保存、清除和错误，不记录验证码或 token。
+- 用户点「已使用」或验证码过期后，采集器读取插件本机记录里的 `storage.last` 结果，把来源里的 `code` 清掉；插件自己的 `storage` 也不再保留验证码，只留时间和结果。
+- 日志在 `%LOCALAPPDATA%\DaozaiSmsCode\collector.log`，只记录启动、保存、清除和错误，不记录发送方、验证码、token 或短信正文。启动时会删掉旧版本留下的 `saved from=` 日志行。
+- 通知轮询和清理是分开的：运行中撤销通知权限时，轮询会报错，但已用/过期数据的清理仍继续执行。可用 `-SimulateDenied` 复现。
 
 ### 采集器源代码
 
@@ -96,7 +98,8 @@ param(
     [string]$TestClipboardText = "",
     [string]$Aumid = "Microsoft.YourPhone_8wekyb3d8bbwe!App",
     [int]$Port = 17863,
-    [string]$DataDir = "$env:LOCALAPPDATA\DaozaiSmsCode"
+    [string]$DataDir = "$env:LOCALAPPDATA\DaozaiSmsCode",
+    [switch]$SimulateDenied
 )
 
 $ErrorActionPreference = "Stop"
@@ -132,6 +135,29 @@ function Write-Utf8([string]$Path, [string]$Text) {
     $tmp = "$Path.tmp"
     [System.IO.File]::WriteAllText($tmp, $Text, $encoding)
     Move-Item -LiteralPath $tmp -Destination $Path -Force
+}
+
+function Sanitize-Log {
+    # 旧版本把通知标题里的发送方写进日志；升级时删掉这些行，避免历史内容残留。
+    if (-not (Test-Path -LiteralPath $LogPath)) { return }
+    try {
+        $lines = Get-Content -LiteralPath $LogPath -Encoding UTF8
+    } catch {
+        return
+    }
+    $kept = New-Object System.Collections.Generic.List[string]
+    $changed = $false
+    foreach ($line in $lines) {
+        if ($line -match 'saved from=') {
+            $changed = $true
+            continue
+        }
+        [void]$kept.Add($line)
+    }
+    if ($changed) {
+        $text = if ($kept.Count -gt 0) { ($kept -join "`r`n") + "`r`n" } else { "" }
+        Write-Utf8 $LogPath $text
+    }
 }
 
 function Convert-ToHalfWidth([string]$Text) {
@@ -202,27 +228,19 @@ function Find-Code([string]$Text) {
     return ""
 }
 
-function Find-Sender([string]$Title, [string]$Body) {
-    if ($Body -match '【([^】]{1,24})】') { return $Matches[1] }
-    $name = $Title.Trim()
-    if ($name) { return $name }
-    return "手机连接"
-}
-
-function Save-Latest([string]$Code, [string]$From, [long]$At, [string]$Id, [string]$App) {
+function Save-Latest([string]$Code, [long]$At, [string]$Id, [string]$App) {
     $now = [DateTimeOffset]::Now.ToUnixTimeSeconds()
     $payload = [ordered]@{
         version    = 1
         updated_at = $now
         code       = $Code
-        from       = $From
         at         = $At
         id         = $Id
         app        = $App
         used       = $false
     }
     Write-Utf8 $OutputPath ($payload | ConvertTo-Json -Compress -Depth 4)
-    Write-Log "saved from=$From at=$At id=$Id"
+    Write-Log "saved at=$At id=$Id"
 }
 
 function Save-EmptyIfMissing() {
@@ -231,7 +249,6 @@ function Save-EmptyIfMissing() {
             version    = 1
             updated_at = [DateTimeOffset]::Now.ToUnixTimeSeconds()
             code       = $null
-            from       = ""
             at         = 0
             id         = ""
             app        = ""
@@ -317,7 +334,6 @@ function Clear-UsedFromPlugin {
     if (-not $same) { return }
     $now = [DateTimeOffset]::Now.ToUnixTimeSeconds()
     $payload.code = $null
-    $payload.from = ""
     $payload.used = $false
     $payload.updated_at = $now
     Write-Utf8 $OutputPath ($payload | ConvertTo-Json -Compress -Depth 4)
@@ -338,7 +354,6 @@ function Clear-Expired {
     $now = [DateTimeOffset]::Now.ToUnixTimeSeconds()
     if ($now -lt $at + $script:TtlMinutes * 60 + 5) { return }
     $payload.code = $null
-    $payload.from = ""
     $payload.used = $false
     $payload.updated_at = $now
     Write-Utf8 $OutputPath ($payload | ConvertTo-Json -Compress -Depth 4)
@@ -358,12 +373,15 @@ function Normalize-SourceFile {
         $payload.PSObject.Properties.Remove('text')
         $changed = $true
     }
+    if ($payload.PSObject.Properties.Name -contains 'from') {
+        $payload.PSObject.Properties.Remove('from')
+        $changed = $true
+    }
     if ($payload.code) {
         $at = [long]$payload.at
         $now = [DateTimeOffset]::Now.ToUnixTimeSeconds()
         if ($at -le 0 -or $now -ge $at + $script:TtlMinutes * 60 + 5) {
             $payload.code = $null
-            $payload.from = ""
             $payload.used = $false
             $payload.updated_at = $now
             $changed = $true
@@ -403,7 +421,6 @@ function Poll-Clipboard([string]$TextOverride = "", [switch]$Force) {
         $now = [DateTimeOffset]::Now.ToUnixTimeSeconds()
         # 用过就从来源清掉验证码，只保留去重用的 id/at。
         $payload.code = $null
-        $payload.from = ""
         $payload | Add-Member -NotePropertyName updated_at -NotePropertyValue $now -Force
         $payload | Add-Member -NotePropertyName used -NotePropertyValue $true -Force
         $payload | Add-Member -NotePropertyName used_at -NotePropertyValue $now -Force
@@ -479,6 +496,7 @@ function Initialize-Listener {
 }
 
 function Get-ListenerNotifications {
+    if ($SimulateDenied) { throw "通知访问权限已撤销（模拟）" }
     Initialize-Listener
     $status = [string]$script:Listener.GetAccessStatus()
     if ($status -ne "Allowed") {
@@ -543,7 +561,6 @@ function Poll-Once {
         if (-not $code) { continue }
         $candidates.Add([pscustomobject]@{
             Code = $code
-            From = Find-Sender $title $body
             Body = $body
             At   = $created
             Id   = [string]$notification.Id
@@ -553,7 +570,7 @@ function Poll-Once {
 
     if ($candidates.Count -gt 0) {
         $latest = $candidates | Sort-Object At | Select-Object -Last 1
-        Save-Latest $latest.Code $latest.From $latest.At $latest.Id $latest.App
+        Save-Latest $latest.Code $latest.At $latest.Id $latest.App
     }
 
     if ($changed) { Save-Seen $seen }
@@ -562,6 +579,7 @@ function Poll-Once {
 # ---------- 主流程 ----------
 
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+Sanitize-Log
 Save-EmptyIfMissing
 Normalize-SourceFile
 
@@ -578,8 +596,18 @@ if ($TestClipboardText) {
 }
 
 if ($Once) {
-    Poll-Once
-    Clear-Expired
+    try {
+        Poll-Once
+    } catch {
+        Write-Log "poll failed: $($_.Exception.Message)"
+    }
+    try {
+        Clear-Expired
+        Clear-UsedFromPlugin
+        Poll-Clipboard
+    } catch {
+        Write-Log "cleanup failed: $($_.Exception.Message)"
+    }
     exit 0
 }
 
@@ -597,6 +625,8 @@ try {
 
 $lastError = ""
 $lastErrorAt = [DateTime]::MinValue
+$lastCleanupError = ""
+$lastCleanupErrorAt = [DateTime]::MinValue
 $lastScan = [DateTime]::MinValue
 $ticks = 0
 while ($true) {
@@ -614,9 +644,6 @@ while ($true) {
     if (($now - $lastScan).TotalMilliseconds -ge 2000) {
         try {
             Poll-Once
-            Clear-UsedFromPlugin
-            Clear-Expired
-            Poll-Clipboard
             $lastError = ""
         } catch {
             $message = $_.Exception.Message
@@ -624,6 +651,20 @@ while ($true) {
                 Write-Log "poll failed: $message"
                 $lastError = $message
                 $lastErrorAt = Get-Date
+            }
+        }
+        # 清理与通知轮询分开：运行中撤销通知权限时，轮询报错也必须继续清理。
+        try {
+            Clear-Expired
+            Clear-UsedFromPlugin
+            Poll-Clipboard
+            $lastCleanupError = ""
+        } catch {
+            $message = $_.Exception.Message
+            if ($message -ne $lastCleanupError -or ((Get-Date) - $lastCleanupErrorAt).TotalSeconds -ge 60) {
+                Write-Log "cleanup failed: $message"
+                $lastCleanupError = $message
+                $lastCleanupErrorAt = Get-Date
             }
         }
         $lastScan = $now
@@ -640,7 +681,7 @@ while ($true) {
 
 - 清单只申请 `permissions: {"source.read": "loopback"}`。
 - 授权地址：采集器生成的 `http://127.0.0.1:17863/code?token=…`，GET，2 秒读取预算，只监听本机回环；token 每次安装随机生成，保存在 `endpoint.json` / `endpoint.txt`。
-- 插件读取字段：`code`、`from`、`at`、`id`、`used`；不读取短信正文，采集器也不保存正文。
+- 插件读取字段：`code`、`at`、`id`、`used`；不读取发送方或短信正文，采集器也不保存这些内容。
 - 不声明 `network` 或 `attribution`；不使用账号、密钥或云端服务，不上传任何内容。
 - 通知访问：Windows 设置 → 隐私和安全性 → 通知，允许应用访问通知。
 - 剪贴板：默认不读取；打开「复制后自动撤下」后才在本机比较当前验证码，不保存、不上传剪贴板内容。
@@ -648,7 +689,7 @@ while ($true) {
 ## 设置
 
 - **常驻位名称**：默认「验证码」，最多 12 字。
-- **来源名称**：默认「手机连接」，用于空闲提示和没有发送方时的显示。
+- **来源名称**：默认「手机连接」；固定用于显示，不从通知内容自动提取发送方。
 - **有效时长（分钟）**：默认 5，范围 1～30。
 - **复制后自动撤下（读取剪贴板）**：默认关闭。开启后采集器会读剪贴板，发现复制就标记已用；关闭时请在用完后点「已使用」，或等 5 分钟到期。
 
@@ -662,13 +703,15 @@ while ($true) {
 
 ## 试装与校验
 
-- `D:\Daozai\daozai.exe --plugin-test plugin.json` → `anamec92.sms-code v1.0.4 校验通过`，退出码 0。
-- `--plugin-pack` → 97,263 字节，包含 `plugin.json`、`main.js`、`cover.png`。
+- `D:\Daozai\daozai.exe --plugin-test plugin.json` → `anamec92.sms-code v1.0.5 校验通过`，退出码 0。
+- `--plugin-pack` → 97,322 字节，包含 `plugin.json`、`main.js`、`cover.png`。
 - 模拟「手机连接」通知：通知 → `code.json` 约 3.4 秒，→ 岛仔显示约 6.0 秒（空闲后的第一条）。
 - 点「已使用」→ 常驻立即撤下；开启复制自动撤下时约 2～3 秒。
 - 5 分钟到期后常驻撤下；过期结果页只显示时间/来源，不显示验证码。
 - 未授权数据源时页面空白并提示未授权；采集器未运行时来源不可用；启动采集器后恢复。
 - 采集器在 Windows PowerShell 5.1 下验证了：带 token 的请求 200、无 token 404、验证码提取、已用/过期后从来源清掉、默认不读剪贴板、端口监听。
+- 单行虚构通知（完整内容在标题里）测试：`code.json`、插件 `storage` 和 `collector.log` 都不保留通知标题、验证码或发送方；已用后只留 id/时间/哈希。
+- 运行中撤权测试：用 `-SimulateDenied` 让通知轮询持续报错，已过期验证码仍被清理；清理与轮询互不依赖。
 
 ## 隐私
 
