@@ -10,12 +10,13 @@
 // - 页面上方的计时卡也能点击，和「开始 / 下一泡」等价。
 //
 // refresh / action 每次都会从头执行，所以计时状态全部放在返回的 storage 里。
-// storage 形状：{v, date, start, count, steeps}
+// storage 形状：{v, date, start, count, steeps, legacy}
 //   v      数据格式版本
-//   date   本轮记录的冲泡日期（跟着设置里的「冲泡日期」走，改日期等于开新一轮）
+//   date   本轮记录的冲泡日期（跟着当前生效日期走，改日期等于开新一轮）
 //   start  当前这一泡的开始时间（Unix 秒），null 表示没在计时
 //   count  当前日期已经完成的泡数
 //   steeps 最近完成的泡用时（秒），只留最近 8 泡
+//   legacy 从 1.0.0 原位升级且尚未改过「自动使用今天」时为 true，继续沿用旧日期
 //
 // 页面上的大数字和岛上常驻位都由岛仔按开始时间实时递增，脚本只负责状态切换。
 
@@ -57,18 +58,44 @@ function todayOf(input, nowSeconds) {
     return date.getFullYear() + "-" + pad2(date.getMonth() + 1) + "-" + pad2(date.getDate());
 }
 
+function validDate(value) {
+    return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+function switchValue(value) {
+    if (value === "false" || value === false) return false;
+    if (value === "true" || value === true) return true;
+    return null;
+}
+
+function rawStorage(input) {
+    return input.storage && typeof input.storage === "object" ? input.storage : null;
+}
+
+// 新开关未写入时：没有旧记录按新装默认「今天」；1.0.0 留下的日期记录先按旧版恢复。
+function keepLegacyDate(input, raw) {
+    if (switchValue((input.settings || {}).use_today) !== null) return false;
+    if (!raw || !validDate(raw.date)) return false;
+    return raw.legacy !== false;
+}
+
 function readConfig(input) {
     var settings = input.settings || {};
     var drink = cleanText(settings.drink, 40);
     if (!drink) drink = "茶";
     var now = Math.floor(numberOr(input.now, Date.now()) / 1000);
     var today = todayOf(input, now);
-    // 默认自动使用当天；关闭后才读取手动指定的日期。
-    var useToday = settings.use_today !== "false";
-    var date = useToday
-        ? today
-        : (typeof settings.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(settings.date) ? settings.date : today);
-    return { drink: drink, date: date, useToday: useToday };
+    var raw = rawStorage(input);
+    var legacy = keepLegacyDate(input, raw);
+    var explicit = switchValue(settings.use_today);
+    // 新装默认自动使用当天；关闭后或原位升级尚未改开关时，读取指定日期。
+    var useToday = explicit === null ? !legacy : explicit;
+    var date = today;
+    if (!useToday) {
+        if (validDate(settings.date)) date = settings.date;
+        else if (raw && validDate(raw.date)) date = raw.date;
+    }
+    return { drink: drink, date: date, useToday: useToday, legacy: legacy };
 }
 
 // 把设置 + storage 还原成本次调用要用的状态。
@@ -278,7 +305,8 @@ function render(input, config, state, now, alert) {
             date: config.date,
             start: state.start,
             count: state.count,
-            steeps: state.steeps
+            steeps: state.steeps,
+            legacy: !!config.legacy
         }
     };
 }
