@@ -3,7 +3,7 @@
   "name": "短信验证码",
   "titleAccent": "验证码",
   "author": "Anamec92",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "api": 1,
   "runtime": "js",
   "refreshSeconds": 5,

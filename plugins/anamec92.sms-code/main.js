@@ -70,14 +70,14 @@ function normalizeCode(value) {
     return raw;
 }
 
-// 只保存不可逆的短哈希，用来在没有通知 id 时去重；不保存验证码本身。
-function hashCode(code) {
-    var hash = 2166136261;
-    for (var i = 0; i < code.length; i++) {
-        hash ^= code.charCodeAt(i);
-        hash = (hash * 16777619) >>> 0;
+// 显示用：每两位用连字符分组，例如 037523 显示为 03-75-23。复制仍使用原码。
+function displayCode(code) {
+    if (!code) return "";
+    var groups = [];
+    for (var i = 0; i < code.length; i += 2) {
+        groups.push(code.slice(i, i + 2));
     }
-    return ("00000000" + hash.toString(16)).slice(-8);
+    return groups.join("-");
 }
 
 function readStorage(input) {
@@ -98,13 +98,12 @@ function readStorage(input) {
     }
     var handled = raw.handled;
     if (handled && typeof handled === "object") {
-        var handledCode = normalizeCode(handled.code);
         var handledId = clean(handled.id, 80);
         if (handledId.indexOf("id:") === 0) handledId = handledId.slice(3);
         var handledAt = Math.floor(numberOr(handled.at, 0));
-        var handledHash = clean(handled.h, 16) || (handledCode ? hashCode(handledCode) : "");
-        if (handledId || handledAt || handledHash) {
-            state.handled = { id: handledId, at: handledAt, h: handledHash };
+        if (handledId || handledAt) {
+            // 旧版本里的 handled.code / handled.h 在这里丢弃，只留通知 ID 和时间。
+            state.handled = { id: handledId, at: handledAt };
         }
     }
     var last = raw.last;
@@ -243,28 +242,22 @@ function parsePayload(text) {
     };
 }
 
-function recordId(payload, at) {
-    if (payload.id) return payload.id;
-    if (payload.code) return "h:" + hashCode(payload.code) + ":" + at;
-    return "at:" + at;
+function recordId(payload) {
+    return payload.id || "";
 }
 
-function metaFor(payload, at, code) {
+function metaFor(payload, at) {
     return {
-        id: recordId(payload, at),
-        at: at,
-        h: code ? hashCode(code) : ""
+        id: recordId(payload),
+        at: at
     };
 }
 
 function isSamePayload(record, payload, at) {
     if (!record) return false;
-    if (record.id && payload.id && record.id === payload.id) return true;
-    if (Math.abs((record.at || 0) - at) < 180) {
-        if (record.h && payload.code) return record.h === hashCode(payload.code);
-        return !record.h && !payload.code;
-    }
-    return false;
+    // 两边都有 ID 时只按 ID 匹配；只有缺少 ID 的旧记录才用时间兜底。
+    if (record.id && payload.id) return record.id === payload.id;
+    return Math.abs((record.at || 0) - at) < 180;
 }
 
 function resolveCurrent(config, state, source) {
@@ -279,7 +272,7 @@ function resolveCurrent(config, state, source) {
         if (payload.used) {
             // 采集器发现这条验证码已经用过：按 id/at 匹配后立即撤下，不保留验证码。
             var currentMeta = current
-                ? { id: current.id, at: current.at, h: hashCode(current.code) }
+                ? { id: current.id, at: current.at }
                 : null;
             if (current && isSamePayload(currentMeta, payload, at)) {
                 state.handled = currentMeta;
@@ -292,7 +285,7 @@ function resolveCurrent(config, state, source) {
                 };
                 current = null;
             } else if (!isSamePayload(state.handled, payload, at)) {
-                var usedMeta = metaFor(payload, at, payload.code);
+                var usedMeta = metaFor(payload, at);
                 state.handled = usedMeta;
                 if (!state.last || state.last.result !== "used") {
                     state.last = {
@@ -306,7 +299,7 @@ function resolveCurrent(config, state, source) {
             }
         } else if (payload.code) {
             var sameMeta = current
-                ? { id: current.id, at: current.at, h: hashCode(current.code) }
+                ? { id: current.id, at: current.at }
                 : null;
             var sameAsCurrent = current && isSamePayload(sameMeta, payload, at);
             if (sameAsCurrent) {
@@ -318,7 +311,7 @@ function resolveCurrent(config, state, source) {
                         code: payload.code,
                         from: config.sourceName,
                         at: at,
-                        id: recordId(payload, at),
+                        id: recordId(payload),
                         manual: false
                     };
                     state.handled = null;
@@ -331,7 +324,7 @@ function resolveCurrent(config, state, source) {
         current.expiresAt = (current.at || config.now) + config.ttl * 60;
         if (config.now >= current.expiresAt) {
             // 到期立即从 storage 清掉验证码，只留结果和时间。
-            state.handled = { id: current.id, at: current.at, h: hashCode(current.code) };
+            state.handled = { id: current.id, at: current.at };
             state.last = {
                 id: current.id,
                 from: current.from,
@@ -366,6 +359,7 @@ function render(config, state, alert) {
     var active = !!current;
     var last = state.last && config.now < state.last.until ? state.last : null;
     var code = current ? current.code : "";
+    var shownCode = displayCode(code);
     var from = current ? current.from : (last ? last.from : "");
     var actions = makeActions(active, code);
     var fields = makeFields();
@@ -374,7 +368,7 @@ function render(config, state, alert) {
     if (active) {
         status = {
             state: "succeeded",
-            label: config.title + " " + code,
+            label: config.title + " " + shownCode,
             summary: "来自 " + (from || config.sourceName) + " · " + clockAt(current.at, config.tz) + " 收到 · " + expiresText(config.now, current.expiresAt),
             actions: actions,
             fields: fields
@@ -424,7 +418,7 @@ function render(config, state, alert) {
     if (active) {
         nodes.push({
             id: "code",
-            text: code,
+            text: shownCode,
             at: [193, 95],
             size: 54,
             weight: 800,
@@ -459,7 +453,7 @@ function render(config, state, alert) {
     if (active) {
         pinned = {
             text: config.title,
-            value: code,
+            value: shownCode,
             primary: { action: "copy", label: "复制" }
         };
     } else {
@@ -489,7 +483,7 @@ function render(config, state, alert) {
                 }
                 : null,
             handled: state.handled
-                ? { id: state.handled.id, at: state.handled.at, h: state.handled.h }
+                ? { id: state.handled.id, at: state.handled.at }
                 : null,
             last: state.last
                 ? { id: state.last.id, from: state.last.from, at: state.last.at, result: state.last.result, until: state.last.until }
@@ -513,7 +507,7 @@ function action(input) {
 
     if (id === "dismiss") {
         if (state.current) {
-            var meta = { id: state.current.id, at: state.current.at, h: hashCode(state.current.code) };
+            var meta = { id: state.current.id, at: state.current.at };
             state.handled = meta;
             state.last = {
                 id: meta.id,

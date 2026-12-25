@@ -7,7 +7,8 @@
 - 从 Windows 通知中心读取「手机连接」短信，提取验证码。
 - 来源固定使用插件设置里的名称（默认「手机连接」），不从通知标题或正文提取发送方，避免单行通知把完整内容带出来。
 - 状态页大号显示验证码，可复制、手动输入、已使用。
-- 收起岛常驻位显示「验证码 123456」，点胶囊复制。
+- 验证码显示时每两位用连字符分组（6 位显示为 `12-34-56`，4/8 位同样按两位分组），复制动作仍使用不带连字符的原码。
+- 收起岛常驻位显示分组后的验证码，点胶囊复制原码。
 - 空闲时保留不可见占位，新验证码约 5 秒出现；不会显示假码或占位文字。
 - 点「已使用」立即撤下；5 分钟到期自动撤下；结果页保留 10 分钟供回看。
 - 所有数据在本机，本机 HTTP 只监听 127.0.0.1。
@@ -42,6 +43,22 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Daoza
 
 - 窗口保持打开；按 Ctrl+C 停止。采集器会在 `127.0.0.1:17863` 提供带 token 的 `GET /code`，并生成 `endpoint.txt`。
 
+### 首次配对、复制授权地址和重新生成凭据
+
+随机 token 地址只需首次配对一次；之后不用再填。采集器提供两个命令行入口，一键安装包和 `install.ps1` 会在开始菜单的「DaozaiSmsCode」文件夹里创建对应快捷方式：
+
+- **复制授权地址**：`collector.ps1 -CopyAuthUrl`。只把完整地址复制到剪贴板并提示粘贴，不在日志或窗口里打印完整地址。
+- **重新生成凭据**：`collector.ps1 -ResetToken`。会停止旧采集器、清掉旧 token 和当前缓存验证码、生成新 token 并把新地址复制到剪贴板；旧地址立即返回 404，需要到岛仔「授权数据源」重新粘贴确认。
+
+对应命令：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\DaozaiSmsCode\collector.ps1" -CopyAuthUrl
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\DaozaiSmsCode\collector.ps1" -ResetToken
+```
+
+在岛仔「设置 → 插件 → 已安装 → 短信验证码 → 授权数据源」里可以随时撤销授权。
+
 ### 登录时自动启动（可选）
 
 ```powershell
@@ -71,7 +88,9 @@ Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
 - 写入 `%LOCALAPPDATA%\DaozaiSmsCode\code.json`，只保留 `version`、`updated_at`、`code`、`at`、`id`、`app`、`used`、`used_at`；不保存发送方和短信正文。
 - 在 `127.0.0.1:17863` 提供 `GET /code`，只接受 `endpoint.txt` 里带随机 token 的请求；缺少或错误 token 一律 404。
 - 默认**不读取剪贴板**。只有用户在插件设置里打开「复制后自动撤下」后才读取，发现当前验证码被复制时写入 `used: true`；因为岛仔的复制动作由宿主处理、不会回调插件，自动撤下只能靠这个可选开关。
-- 用户点「已使用」或验证码过期后，采集器读取插件本机记录里的 `storage.last` 结果，把来源里的 `code` 清掉；插件自己的 `storage` 也不再保留验证码，只留时间和结果。
+- 用户点「已使用」或验证码过期后，采集器读取插件本机记录里的 `storage.last` 结果，把来源里的 `code` 清掉；插件自己的 `storage` 也不再保留验证码，只留通知 ID、时间和结果，不保留从验证码派生的哈希。
+- 没有通知 ID 的来源会在采集时生成与验证码内容无关的 `event:` 事件 ID。
+- HTTP 请求到达时会再次判断过期时间；到期立即清掉来源验证码且返回不含验证码的数据，不依赖后台循环。
 - 日志在 `%LOCALAPPDATA%\DaozaiSmsCode\collector.log`，只记录启动、保存、清除和错误，不记录发送方、验证码、token 或短信正文。启动时会删掉旧版本留下的 `saved from=` 日志行。
 - 通知轮询和清理是分开的：运行中撤销通知权限时，轮询会报错，但已用/过期数据的清理仍继续执行。可用 `-SimulateDenied` 复现。
 
@@ -90,6 +109,9 @@ Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File collector.ps1 -Once -LookbackMinutes 180
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File collector.ps1 -TestText "【某银行】验证码 123456"
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File collector.ps1 -TestClipboardText "123456"
+# 首次配对 / 重新配对：
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File collector.ps1 -CopyAuthUrl
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File collector.ps1 -ResetToken
 
 param(
     [switch]$Once,
@@ -99,7 +121,12 @@ param(
     [string]$Aumid = "Microsoft.YourPhone_8wekyb3d8bbwe!App",
     [int]$Port = 17863,
     [string]$DataDir = "$env:LOCALAPPDATA\DaozaiSmsCode",
-    [switch]$SimulateDenied
+    [switch]$SimulateDenied,
+    [switch]$CopyAuthUrl,
+    [switch]$ResetToken,
+    [switch]$NoPopup,
+    [switch]$TestNoCleanup,
+    [switch]$TestNoId
 )
 
 $ErrorActionPreference = "Stop"
@@ -118,7 +145,7 @@ $script:SettingsReadAt = [DateTime]::MinValue
 
 # 后台常驻时只允许一个实例；-Once 和 -TestText 不占用这个锁。
 $script:Mutex = $null
-if (-not $Once -and -not $TestText -and -not $TestClipboardText) {
+if (-not $Once -and -not $TestText -and -not $TestClipboardText -and -not $CopyAuthUrl -and -not $ResetToken) {
     $script:Mutex = New-Object System.Threading.Mutex($false, "Local\DaozaiSmsCodeCollector")
     if (-not $script:Mutex.WaitOne(0)) { exit 0 }
 }
@@ -230,6 +257,7 @@ function Find-Code([string]$Text) {
 
 function Save-Latest([string]$Code, [long]$At, [string]$Id, [string]$App) {
     $now = [DateTimeOffset]::Now.ToUnixTimeSeconds()
+    if (-not $Id) { $Id = "event:" + [Guid]::NewGuid().ToString("N") }
     $payload = [ordered]@{
         version    = 1
         updated_at = $now
@@ -293,9 +321,86 @@ function Initialize-Endpoint {
     Write-Log "endpoint ready: $EndpointTextPath"
 }
 
-function Read-PluginSettings {
+function Read-EndpointUrl {
+    if (Test-Path -LiteralPath $EndpointTextPath) {
+        try {
+            $url = [IO.File]::ReadAllText($EndpointTextPath, [Text.Encoding]::UTF8).Trim()
+            if ($url) { return $url }
+        } catch { }
+    }
+    if (Test-Path -LiteralPath $EndpointJsonPath) {
+        try {
+            $old = Get-Content -LiteralPath $EndpointJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($old.url) { return [string]$old.url }
+        } catch { }
+    }
+    return ""
+}
+
+function Show-UserMessage([string]$Message) {
+    if ($NoPopup) {
+        Write-Host $Message
+        return
+    }
+    try {
+        $shell = New-Object -ComObject WScript.Shell
+        [void]$shell.Popup($Message, 25, "岛仔短信验证码", 64)
+    } catch {
+        Write-Host $Message
+    }
+}
+
+function Copy-AuthAddress {
+    $url = Read-EndpointUrl
+    if (-not $url) {
+        Show-UserMessage "还没有授权地址。请先运行采集器（或重新配对）后再试。"
+        return
+    }
+    Set-Clipboard -Value $url
+    Write-Log "auth address copied to clipboard"
+    Show-UserMessage "已复制完整授权地址。`n只需首次配对：打开岛仔 → 设置 → 插件 → 已安装 → 短信验证码 → 授权数据源，粘贴并确认。`n以后不需要再填。"
+}
+
+function Reset-AuthToken {
+    Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like "*collector.ps1*" } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Seconds 1
+    Remove-Item -LiteralPath $EndpointJsonPath, $EndpointTextPath -Force -ErrorAction SilentlyContinue
+    $now = [DateTimeOffset]::Now.ToUnixTimeSeconds()
+    $empty = [ordered]@{
+        version    = 1
+        updated_at = $now
+        code       = $null
+        at         = 0
+        id         = ""
+        app        = ""
+        used       = $false
+    }
+    Write-Utf8 $OutputPath ($empty | ConvertTo-Json -Compress -Depth 3)
+    $argLine = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Port $Port -DataDir `"$DataDir`""
+    if ($SimulateDenied) { $argLine += " -SimulateDenied" }
+    Start-Process -FilePath (Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe") `
+        -ArgumentList $argLine `
+        -WindowStyle Hidden
+    $url = ""
+    for ($i = 0; $i -lt 60; $i++) {
+        $url = Read-EndpointUrl
+        if ($url) { break }
+        Start-Sleep -Milliseconds 250
+    }
+    if (-not $url) {
+        Show-UserMessage "重新生成授权地址失败，请查看 collector.log。"
+        return
+    }
+    Set-Clipboard -Value $url
+    Write-Log "authorization token reset"
+    Show-UserMessage "已重新生成授权地址并复制到剪贴板。`n旧地址已经失效。请到岛仔 → 设置 → 插件 → 已安装 → 短信验证码 → 授权数据源，粘贴新的完整地址并确认。"
+}
+
+function Read-PluginSettings([switch]$Force) {
     $now = Get-Date
-    if (($now - $script:SettingsReadAt).TotalSeconds -lt 5) { return }
+    if (-not $Force -and ($now - $script:SettingsReadAt).TotalSeconds -lt 5) { return }
     $script:SettingsReadAt = $now
     $script:TtlMinutes = 5
     $script:CopyHide = $false
@@ -314,7 +419,7 @@ function Read-PluginSettings {
         $last = $data.storage.last
         if ($last -and ($last.result -eq 'used' -or $last.result -eq 'expired')) {
             $script:LastResult = [string]$last.result
-            $script:LastId = [string]$last.id
+            $script:LastId = ([string]$last.id) -replace '^id:', ''
             $script:LastAt = [long]$last.at
         }
     } catch { }
@@ -329,8 +434,12 @@ function Clear-UsedFromPlugin {
     }
     if (-not $payload.code) { return }
     if ($script:LastResult -ne 'used' -and $script:LastResult -ne 'expired') { return }
-    $same = ($script:LastId -and $payload.id -and $script:LastId -eq [string]$payload.id) -or
-        ($script:LastAt -gt 0 -and [long]$payload.at -eq $script:LastAt)
+    if ($script:LastId -and $payload.id) {
+        $same = $script:LastId -eq [string]$payload.id
+    } else {
+        # 只有缺少 ID 的旧记录才用时间兜底。
+        $same = ($script:LastAt -gt 0 -and [long]$payload.at -eq $script:LastAt)
+    }
     if (-not $same) { return }
     $now = [DateTimeOffset]::Now.ToUnixTimeSeconds()
     $payload.code = $null
@@ -352,7 +461,7 @@ function Clear-Expired {
     $at = [long]$payload.at
     if ($at -le 0) { return }
     $now = [DateTimeOffset]::Now.ToUnixTimeSeconds()
-    if ($now -lt $at + $script:TtlMinutes * 60 + 5) { return }
+    if ($now -lt $at + $script:TtlMinutes * 60) { return }
     $payload.code = $null
     $payload.used = $false
     $payload.updated_at = $now
@@ -380,7 +489,7 @@ function Normalize-SourceFile {
     if ($payload.code) {
         $at = [long]$payload.at
         $now = [DateTimeOffset]::Now.ToUnixTimeSeconds()
-        if ($at -le 0 -or $now -ge $at + $script:TtlMinutes * 60 + 5) {
+        if ($at -le 0 -or $now -ge $at + $script:TtlMinutes * 60) {
             $payload.code = $null
             $payload.used = $false
             $payload.updated_at = $now
@@ -462,7 +571,32 @@ function Handle-HttpClient($Client) {
             $body = "{}"
             if (Test-Path -LiteralPath $OutputPath) {
                 try {
-                    $body = [System.IO.File]::ReadAllText($OutputPath, [System.Text.Encoding]::UTF8)
+                    $payload = Get-Content -LiteralPath $OutputPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                    $changed = $false
+                    if ($payload.PSObject.Properties.Name -contains 'text') {
+                        $payload.PSObject.Properties.Remove('text')
+                        $changed = $true
+                    }
+                    if ($payload.PSObject.Properties.Name -contains 'from') {
+                        $payload.PSObject.Properties.Remove('from')
+                        $changed = $true
+                    }
+                    if ($payload.code) {
+                        Read-PluginSettings -Force
+                        $at = [long]$payload.at
+                        $now = [DateTimeOffset]::Now.ToUnixTimeSeconds()
+                        if ($at -le 0 -or $now -ge $at + $script:TtlMinutes * 60) {
+                            $payload.code = $null
+                            $payload.used = $false
+                            $payload.updated_at = $now
+                            $changed = $true
+                            Write-Log "expired code cleared on request"
+                        }
+                    }
+                    if ($changed) {
+                        Write-Utf8 $OutputPath ($payload | ConvertTo-Json -Compress -Depth 4)
+                    }
+                    $body = $payload | ConvertTo-Json -Compress -Depth 4
                 } catch {
                     $body = "{}"
                 }
@@ -583,6 +717,21 @@ Sanitize-Log
 Save-EmptyIfMissing
 Normalize-SourceFile
 
+if ($CopyAuthUrl) {
+    Copy-AuthAddress
+    exit 0
+}
+
+if ($ResetToken) {
+    Reset-AuthToken
+    exit 0
+}
+
+if ($TestNoId) {
+    Save-Latest "135790" ([DateTimeOffset]::Now.ToUnixTimeSeconds()) "" "test"
+    exit 0
+}
+
 if ($TestText) {
     $code = Find-Code $TestText
     "code=$code"
@@ -654,6 +803,7 @@ while ($true) {
             }
         }
         # 清理与通知轮询分开：运行中撤销通知权限时，轮询报错也必须继续清理。
+        if (-not $TestNoCleanup) {
         try {
             Clear-Expired
             Clear-UsedFromPlugin
@@ -666,6 +816,7 @@ while ($true) {
                 $lastCleanupError = $message
                 $lastCleanupErrorAt = Get-Date
             }
+        }
         }
         $lastScan = $now
     }
@@ -696,26 +847,36 @@ while ($true) {
 ## 刷新和显示
 
 - 状态页或常驻位可见时按 5 秒刷新（岛仔对 `status` + `timer` + `loopback` 允许 5 秒）。
-- 空闲时返回一个 24 像素、无内容的常驻画布，让岛仔一直认为插件可见；岛上不会显示文字、占位或假验证码。有新验证码时变成「验证码 123456」，点「已使用」或到期后恢复不可见。
+- 空闲时返回一个 24 像素、无内容的常驻画布，让岛仔一直认为插件可见；岛上不会显示文字、占位或假验证码。有新验证码时显示分组后的「验证码 12-34-56」，点「已使用」或到期后恢复不可见。
 - 点「已使用」后插件立即撤下；如果开启「复制后自动撤下」，采集器约 2 秒标记 `used`，插件下一轮刷新撤下。
 - 5 分钟到期自动撤下，`storage` 里的验证码同时清掉；结果页只保留时间和来源 10 分钟。
 - 如果关闭「在岛上常驻显示」，空闲时没有常驻位，岛仔会按 60 秒兜底，第一条新验证码可能等较久。建议保持常驻开启。
 
+### 去重、过期和旧数据
+
+- 两边都有通知 ID 时只按 ID 匹配；同一秒到达但 ID 不同的两条通知不会互相清掉。
+- 只有确实缺少 ID 的旧记录才用时间兜底；缺少 ID 的采集来源会生成和验证码内容无关的事件 ID。
+- 验证码用过或过期后，插件和采集器只保留通知 ID、时间、结果等非敏感记录，不再保留验证码或由验证码派生的哈希；升级前的旧派生字段会在下一次刷新/启动时丢弃。
+- 采集器处理 HTTP 请求时也会判断有效期；到期立即清掉来源验证码并返回不含验证码的数据。
+
 ## 试装与校验
 
-- `D:\Daozai\daozai.exe --plugin-test plugin.json` → `anamec92.sms-code v1.0.5 校验通过`，退出码 0。
-- `--plugin-pack` → 97,322 字节，包含 `plugin.json`、`main.js`、`cover.png`。
+- `D:\Daozai\daozai.exe --plugin-test plugin.json` → `anamec92.sms-code v1.0.6 校验通过`，退出码 0。
+- `--plugin-pack` → 97,274 字节，包含 `plugin.json`、`main.js`、`cover.png`。
 - 模拟「手机连接」通知：通知 → `code.json` 约 3.4 秒，→ 岛仔显示约 6.0 秒（空闲后的第一条）。
 - 点「已使用」→ 常驻立即撤下；开启复制自动撤下时约 2～3 秒。
 - 5 分钟到期后常驻撤下；过期结果页只显示时间/来源，不显示验证码。
 - 未授权数据源时页面空白并提示未授权；采集器未运行时来源不可用；启动采集器后恢复。
 - 采集器在 Windows PowerShell 5.1 下验证了：带 token 的请求 200、无 token 404、验证码提取、已用/过期后从来源清掉、默认不读剪贴板、端口监听。
-- 单行虚构通知（完整内容在标题里）测试：`code.json`、插件 `storage` 和 `collector.log` 都不保留通知标题、验证码或发送方；已用后只留 id/时间/哈希。
+- 单行虚构通知（完整内容在标题里）测试：`code.json`、插件 `storage` 和 `collector.log` 都不保留通知标题、验证码或发送方；已用后只留 id/时间/结果。
 - 运行中撤权测试：用 `-SimulateDenied` 让通知轮询持续报错，已过期验证码仍被清理；清理与轮询互不依赖。
+- 同一秒不同 ID 的虚构通知：ID 不同不会误清；两边 ID 相同时才清；缺少 ID 的旧记录才用时间兜底。
+- 过期边界和旧存储：刚好到有效期就清掉；旧 `handled.code` / `handled.h` 等派生字段在刷新时丢弃。
+- 采集器验证：请求到达时过期立即返回空验证码；`-CopyAuthUrl` 只复制地址不打印；`-ResetToken` 生成新地址且旧地址 404；没有 ID 的来源生成 `event:` 事件 ID。
 
 ## 隐私
 
-- 验证码、endpoint 和日志只在本机 `%LOCALAPPDATA%\DaozaiSmsCode`；验证码用过/过期后从来源和插件 `storage` 清掉，只留时间/结果。
+- 验证码、endpoint 和日志只在本机 `%LOCALAPPDATA%\DaozaiSmsCode`；验证码用过/过期后从来源和插件 `storage` 清掉，只留通知 ID、时间/结果；日志和窗口不打印完整授权地址。
 - 本机 HTTP 只监听 `127.0.0.1`，插件不联网。
 - 采集器不上传通知或剪贴板，不发送系统通知。
 - 卸载插件可在「已安装」卸载；停止采集器、删除启动项和 `%LOCALAPPDATA%\DaozaiSmsCode` 目录即可清理。
