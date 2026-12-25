@@ -45,7 +45,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Daoza
 
 ### 首次配对、复制授权地址和重新生成凭据
 
-随机 token 地址只需首次配对一次；之后不用再填。采集器提供两个命令行入口，一键安装包和 `install.ps1` 会在开始菜单的「DaozaiSmsCode」文件夹里创建对应快捷方式：
+随机 token 地址只需首次配对一次；之后不用再填。采集器提供两个命令行入口；如果使用一键安装包，会在开始菜单的「DaozaiSmsCode」文件夹里创建对应快捷方式：
 
 - **复制授权地址**：`collector.ps1 -CopyAuthUrl`。只把完整地址复制到剪贴板并提示粘贴，不在日志或窗口里打印完整地址。
 - **重新生成凭据**：`collector.ps1 -ResetToken`。会停止旧采集器、清掉旧 token 和当前缓存验证码、生成新 token 并把新地址复制到剪贴板；旧地址立即返回 404，需要到岛仔「授权数据源」重新粘贴确认。
